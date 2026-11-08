@@ -204,6 +204,7 @@ RAM_DAMAGE = 1
 RAM_COOLDOWN = 2.0
 
 def wrap(v, size): return v % size
+def wrap_delta(a, b, size): return (b - a + size / 2) % size - size / 2
 
 class Player:
     def __init__(self):
@@ -367,13 +368,13 @@ def update(dt):
     # Player vs entity body
     if not p.dead:
         for e in game['entities']:
-            if math.hypot(p.x-e.x,p.y-e.y)<e.r+8:
+            if math.hypot(wrap_delta(p.x,e.x,WORLD_W),wrap_delta(p.y,e.y,WORLD_H))<e.r+8:
                 p.dead=True; break
 
     # Player vs enemy bullets
     if not p.dead:
         for b in game['ebullets']:
-            if math.hypot(p.x-b.x,p.y-b.y)<10:
+            if math.hypot(wrap_delta(p.x,b.x,WORLD_W),wrap_delta(p.y,b.y,WORLD_H))<14:
                 p.dead=True; break
 
     # Player bullets vs entities (hp-based damage)

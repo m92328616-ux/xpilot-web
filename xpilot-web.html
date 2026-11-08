@@ -758,7 +758,7 @@ function explodeFuelCell(c){
         isActive: () => hasEffect('shield'),
         absorbHit: (dmg) => absorbShieldHit(dmg),
     });
-    if(blast.inBlast && !blast.shielded){ player.dead=true;document.getElementById('restartBtn').style.display='block'; }
+    if(blast.inBlast && !blast.shielded) damageLocalPlayer();
     c.active=false; c.fuseActive=false; c.fuseTimer=0; c.respawnTimer=PickupSystem.PICKUP_DEFS.fuel_cell.respawn ?? 22;
     return true;
 }
@@ -884,6 +884,8 @@ function applyLogSettings(){
 // ── Game state ─────────────────────────────────────────────────────────────
 let player,playerBullets,enemyBullets,entities,powerCubes,score,shootCool;
 const PLAYER_MAX_HP = PvPSystem.PLAYER_MAX_HP;
+const PLAYER_DAMAGE_COOLDOWN = 0.75;
+let playerDamageReadyAt = 0;
 const PLAYER_FUEL = {maxFuel:FUEL_MAX, fuel:FUEL_MAX, regenRate:FUEL_REGEN_RATE, idleDelay:FUEL_IDLE_DELAY, idleTimer:0};
 // host-authoritative player HP map (only used on host)
 let playersHP = {}; // { id: {hp, maxHp, dead} }
@@ -902,6 +904,7 @@ function initGame(){
     // single player everyone starts from the world centre.
     const spawn = pvpMode ? PvPSystem.spawnPointForId(MY_ID, WORLD_W, WORLD_H) : {x:WORLD_W/2, y:WORLD_H/2};
     player={x:spawn.x,y:spawn.y,vx:0,vy:0,angle:0,thrust:0,dead:false,hp:PLAYER_MAX_HP,maxHp:PLAYER_MAX_HP,_deathLogged:false};
+    playerDamageReadyAt = 0;
     player.fuelState = FuelSystem.createFuelState(FUEL_MAX, FUEL_MAX, FUEL_REGEN_RATE, FUEL_IDLE_DELAY);
     // ensure host initializes its hp record for PvP
     if(pvpMode && isHost) playersHP[MY_ID] = PvPSystem.createPlayerHPState();
@@ -914,6 +917,14 @@ function initGame(){
     // In multiplayer the relay server owns power-up state, so only seed
     // local pickups when running single-player / before first snapshot.
     powerCubes = serverPickupsActive ? (powerCubes||[]) : makeLocalPowerCubes();
+}
+function damageLocalPlayer(dmg=1){
+    const now = performance.now()/1000;
+    if(player.dead || now < playerDamageReadyAt) return false;
+    playerDamageReadyAt = now + PLAYER_DAMAGE_COOLDOWN;
+    const result = PvPSystem.applyPlayerDamage(player, dmg);
+    if(result.lethal) document.getElementById('restartBtn').style.display='block';
+    return result.lethal;
 }
 function restart(){
     initGame();
@@ -1061,7 +1072,7 @@ function handleNetMessage(msg){
         if(msg.pickup)upsertServerPickup(msg.pickup);
         const blastRadius=msg.blastRadius||PickupSystem.FUEL_CELL_BLAST_RADIUS;
         if(!player.dead&&!hostMenuPause()&&Math.hypot(wrapDelta(player.x,msg.x,WORLD_W),wrapDelta(player.y,msg.y,WORLD_H))<blastRadius){
-            if(!hasEffect('shield')){player.dead=true;document.getElementById('restartBtn').style.display='block';}
+            if(!hasEffect('shield')) damageLocalPlayer();
         }
         return;
     }
@@ -1713,10 +1724,10 @@ function update(dt){
                     const nx = d?dx/d:1, ny = d?dy/d:0;
                     const targetDist = e.r + 18;
                     const push = Math.max(0, targetDist - d);
-                    player.x = e.x + targetDist*nx;
-                    player.y = e.y + targetDist*ny;
-                    e.x -= nx * (push*0.5);
-                    e.y -= ny * (push*0.5);
+                    player.x = e.x - targetDist*nx;
+                    player.y = e.y - targetDist*ny;
+                    e.x += nx * (push*0.5);
+                    e.y += ny * (push*0.5);
                     wrapPos(player); wrapPos(e);
                     const vAlong = player.vx*nx + player.vy*ny;
                     player.vx = player.vx - 1.4*vAlong*nx;
@@ -1747,12 +1758,19 @@ function update(dt){
                                 if(playersHP[MY_ID].dead){ playersHP[MY_ID].dead=true; player.dead=true; document.getElementById('restartBtn').style.display='block'; }
                                 try{ ws&&ws.send(JSON.stringify({type:'player_hp',id:MY_ID,hp:playersHP[MY_ID].hp,dead:!!playersHP[MY_ID].dead,killer:'enemy:'+e.gen})); }catch(e){}
                             }
-                            else if(!pvpMode){ player.dead=true; document.getElementById('restartBtn').style.display='block'; }
+                            else if(!pvpMode){ damageLocalPlayer(RAM_DAMAGE); }
+                            const nx=d?dx/d:1,ny=d?dy/d:0;
+                            player.x=e.x-(e.r+9)*nx;player.y=e.y-(e.r+9)*ny;
+                            wrapPos(player);
+                            const impactSpeed=player.vx*nx+player.vy*ny;
+                            if(impactSpeed>0){player.vx-=1.4*impactSpeed*nx;player.vy-=1.4*impactSpeed*ny;}
                             e.alerted=true;e.alertTimer=6.0;e.lockedTarget={type:'player',id:MY_ID,timer:6.0};
                         }
                         break;
                     } else {
-                        const nx = d?dx/d:1, ny = d?dy/d:0; player.x = e.x + (e.r+9)*nx; player.y = e.y + (e.r+9)*ny; player.vx*=0.6; player.vy*=0.6; continue;
+                        const nx = d?dx/d:1, ny = d?dy/d:0;
+                        player.x = e.x - (e.r+9)*nx; player.y = e.y - (e.r+9)*ny;
+                        wrapPos(player); player.vx*=0.6; player.vy*=0.6; continue;
                     }
                 }
                 // Shooters and others: default lethal collision
@@ -1764,7 +1782,14 @@ function update(dt){
                     e.alerted=true;e.alertTimer=6.0;
                     absorbShieldHit(1);
                 }
-                else{ player.dead=true; document.getElementById('restartBtn').style.display='block'; }
+                else{
+                    damageLocalPlayer();
+                    const nx=d?dx/d:1,ny=d?dy/d:0;
+                    player.x=e.x-(e.r+9)*nx;player.y=e.y-(e.r+9)*ny;
+                    wrapPos(player);
+                    const impactSpeed=player.vx*nx+player.vy*ny;
+                    if(impactSpeed>0){player.vx-=1.4*impactSpeed*nx;player.vy-=1.4*impactSpeed*ny;}
+                }
                 break;
             }
         }
@@ -1789,13 +1814,14 @@ function update(dt){
     }
     if(!player.dead && !hmp){
         for(const b of enemyBullets){
-            if(Math.hypot(player.x-b.x,player.y-b.y)<10){
+            const dx=wrapDelta(player.x,b.x,WORLD_W),dy=wrapDelta(player.y,b.y,WORLD_H);
+            if(Math.hypot(dx,dy)<14){
                 if(hasEffect('shield')){
                     b.vx=-b.vx;b.vy=-b.vy;b.dmg=1;b.firedBy='player';
                     playerBullets.push(b);
                     absorbShieldHit(1);
                 }
-                else{player.dead=true;document.getElementById('restartBtn').style.display='block';}
+                else{damageLocalPlayer(b.dmg||1);}
                 enemyBullets=enemyBullets.filter(x=>x!==b);
                 break;
             }
