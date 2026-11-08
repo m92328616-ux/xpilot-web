@@ -113,6 +113,22 @@ class PvpRelayTest(unittest.TestCase):
             await b.close()
         self.run_coro(scenario())
 
+    def test_enemy_projectile_is_relayed_to_other_clients(self):
+        async def scenario():
+            a = await self.connect("A")
+            b = await self.connect("B")
+            await a.send(json.dumps({
+                "type": "enemy_shoot", "id": "A", "x": 120,
+                "y": 240, "vx": 160, "vy": 0, "ownerGen": 7,
+            }))
+            got = await self.collect(b, 0.6, mtype="enemy_shoot")
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]["ownerGen"], 7)
+            self.assertEqual(got[0]["vx"], 160)
+            await a.close()
+            await b.close()
+        self.run_coro(scenario())
+
     def test_player_hp_is_broadcast_to_other_clients(self):
         async def scenario():
             a = await self.connect("A")

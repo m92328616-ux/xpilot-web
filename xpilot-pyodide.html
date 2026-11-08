@@ -369,6 +369,25 @@ def update(dt):
     for e in game['entities']:
         e.update(dt, p, game['ebullets'])
 
+    # Resolve bot body collisions in the shared wrapped world.
+    for i, a in enumerate(game['entities']):
+        for b in game['entities'][i+1:]:
+            dx=wrap_delta(a.x,b.x,WORLD_W); dy=wrap_delta(a.y,b.y,WORLD_H)
+            distance=math.hypot(dx,dy)
+            min_distance=a.r+b.r
+            if distance>=min_distance: continue
+            nx,ny=(dx/distance,dy/distance) if distance else (1,0)
+            overlap=min_distance-distance
+            a.x=wrap(a.x-nx*overlap*0.5,WORLD_W)
+            a.y=wrap(a.y-ny*overlap*0.5,WORLD_H)
+            b.x=wrap(b.x+nx*overlap*0.5,WORLD_W)
+            b.y=wrap(b.y+ny*overlap*0.5,WORLD_H)
+            relative_speed=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny
+            if relative_speed<0:
+                impulse=-relative_speed*0.5
+                a.vx-=impulse*nx; a.vy-=impulse*ny
+                b.vx+=impulse*nx; b.vy+=impulse*ny
+
     # Player vs entity body
     if not p.dead:
         for e in game['entities']:

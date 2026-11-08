@@ -293,6 +293,10 @@ async def handler(ws):
                         CLIENTS[cid]["last_seen"] = now()
                 await broadcast(msg, exclude_id=cid)
 
+            elif mtype == "enemy_shoot":
+                cid = msg.get("id")
+                await broadcast(msg, exclude_id=cid)
+
             elif mtype == "enemies":
                 # Forward enemy state sync from the host to all other clients
                 cid = msg.get("id")

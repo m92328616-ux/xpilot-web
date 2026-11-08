@@ -1054,6 +1054,13 @@ function handleNetMessage(msg){
     if(msg.type==='player_left'){allKnownIds.delete(msg.id);reelectHost();delete remotePlayers[msg.id];if(pvpMode&&isHost)delete playersHP[msg.id];updatePlayerCount();return;}
     if(msg.type==='state'){if(msg.id===MY_ID)return;if(!allKnownIds.has(msg.id)){allKnownIds.add(msg.id);reelectHost();}upsertRemote(msg.id,msg.name,msg);return;}
     if(msg.type==='shoot'){if(msg.id!==MY_ID)remoteBullets.push({x:msg.x,y:msg.y,vx:msg.vx,vy:msg.vy,life:2.2,owner:msg.id});return;}
+    if(msg.type==='enemy_shoot'){
+        if(msg.id===MY_ID||isHost)return;
+        if([msg.x,msg.y,msg.vx,msg.vy].every(Number.isFinite)){
+            enemyBullets.push({x:msg.x,y:msg.y,vx:msg.vx,vy:msg.vy,life:5,ownerGen:msg.ownerGen});
+        }
+        return;
+    }
     if(msg.type==='enemies'){if(msg.id!==MY_ID&&!isHost)applyHostEntities(msg.entities||[]);return;}
     // ── Server-authoritative power-up messages ──
     if(msg.type==='pickup_state'){
@@ -1609,10 +1616,14 @@ function update(dt){
                 // shooters only fire when hostile (alerted) or configured non-neutral
                 const eBase = (e.baseViewRadius!==undefined)?e.baseViewRadius:(e.viewRadius||0);
                 const eActiveView = eBase + (e.alerted?(e.alertBoost||0):0);
-                if(e.fireCool<=0 && (e.alerted || !e.neutral) && dist<eActiveView && !player.dead){
+                if(e.fireCool<=0 && (e.alerted || !e.neutral) && dist<eActiveView){
                     // faster, consistent cooldown matching Pyodide: shorter interval
                     e.fireCool = 0.7 + Math.random()*0.6;
-                    enemyBullets.push({x:e.x+Math.cos(e.angle)*(e.r+4),y:e.y+Math.sin(e.angle)*(e.r+4),vx:Math.cos(e.angle)*160,vy:Math.sin(e.angle)*160,life:5,ownerGen:e.gen});
+                    const bullet={x:e.x+Math.cos(e.angle)*(e.r+4),y:e.y+Math.sin(e.angle)*(e.r+4),vx:Math.cos(e.angle)*160,vy:Math.sin(e.angle)*160,life:5,ownerGen:e.gen};
+                    enemyBullets.push(bullet);
+                    if(ws&&ws.readyState===WebSocket.OPEN){
+                        ws.send(JSON.stringify({type:'enemy_shoot',id:MY_ID,...bullet}));
+                    }
                 }
             }
         }
@@ -1629,30 +1640,45 @@ function update(dt){
         if(rp._lerp!==undefined&&rp._lerp<1)rp._lerp=Math.min(1,rp._lerp+dt*STATE_SEND_HZ);
     }
 
-    // Host: entity vs entity ramming (tanks kill attackers by ramming)
+    // Host resolves bot-to-bot body collisions so all clients share one result.
     if(isHost){
+        const respawns=new Map();
+        const damageEntity=(entity,index)=>{
+            entity.hp=Math.max(0,entity.hp-RAM_DAMAGE*2);
+            entity.hitFlash=0.2;
+            if(entity.hp<=0)respawns.set(index,entity.kind);
+        };
         for(let i=0;i<entities.length;i++){
-            const a = entities[i];
-            if(!a) continue;
-            // tanks are the rammers of interest
-            if(a.kind!=='tank') continue;
-            for(let j=0;j<entities.length;j++){
-                if(i===j) continue;
-                const b = entities[j]; if(!b) continue;
-                const key = `${a.gen}:${b.gen}`;
-                if(entityRamCooldowns[key]) continue;
+            const a=entities[i];
+            if(!a||a.hp<=0)continue;
+            for(let j=i+1;j<entities.length;j++){
+                const b=entities[j];
+                if(!b||b.hp<=0)continue;
                 const dx = wrapDelta(a.x,b.x,WORLD_W), dy = wrapDelta(a.y,b.y,WORLD_H);
                 const d = Math.hypot(dx,dy);
-                if(d < a.r + b.r - 4){
-                    // apply ram damage to the other entity
-                    entityRamCooldowns[key]=ENTITY_RAM_COOLDOWN;
-                    b.hp = Math.max(0, b.hp - RAM_DAMAGE*2);
-                    b.hitFlash = 0.2;
-                    // if the tank was targeting this entity, keep aggression
-                    if(a.lockedTarget && a.lockedTarget.type==='entity' && a.lockedTarget.gen===b.gen){ a.alerted=true; a.alertTimer=6.0; }
-                    if(b.hp<=0){ entities.splice(j,1,b.kind==='circle'?mkCircle():b.kind==='shooter'?mkShooter():mkTank()); if(j<i) i--; }
+                const minDistance=a.r+b.r;
+                if(d>=minDistance)continue;
+                const nx=d?dx/d:1,ny=d?dy/d:0;
+                const overlap=minDistance-d;
+                a.x-=nx*overlap*0.5;a.y-=ny*overlap*0.5;
+                b.x+=nx*overlap*0.5;b.y+=ny*overlap*0.5;
+                wrapPos(a);wrapPos(b);
+                const relativeSpeed=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+                if(relativeSpeed<0){
+                    const impulse=-relativeSpeed*0.5;
+                    a.vx-=impulse*nx;a.vy-=impulse*ny;
+                    b.vx+=impulse*nx;b.vy+=impulse*ny;
                 }
+                if(d>=minDistance-4||!(a.kind==='tank'||b.kind==='tank'))continue;
+                const key=`${Math.min(a.gen,b.gen)}:${Math.max(a.gen,b.gen)}`;
+                if(entityRamCooldowns[key])continue;
+                entityRamCooldowns[key]=ENTITY_RAM_COOLDOWN;
+                if(a.kind==='tank')damageEntity(b,j);
+                if(b.kind==='tank')damageEntity(a,i);
             }
+        }
+        for(const [index,kind] of respawns){
+            entities[index]=kind==='circle'?mkCircle():kind==='shooter'?mkShooter():mkTank();
         }
         // decay entity ram cooldowns
         for(const k of Object.keys(entityRamCooldowns)){ entityRamCooldowns[k]-=dt; if(entityRamCooldowns[k]<=0) delete entityRamCooldowns[k]; }
